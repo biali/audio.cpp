@@ -126,7 +126,8 @@ static __global__ void ssm_conv_long_token_f32(const float * __restrict__ src0, 
     int col = tid % load_cols;
 #pragma unroll
     for (int idx = 0; idx < total_elems; idx += split_d_inner) {
-        if (row < (int)split_d_inner) {
+        // The last block has fewer than split_n_t tokens: do not read past the end of src0.
+        if (row < (int)split_d_inner && col < (int)(d_conv - 1 + local_n_t)) {
             smem[row * n_cols + col] = x_block[row * stride_x + col];
         }
 
