@@ -2804,6 +2804,7 @@ audiocpp_add_model(ace_music
         src/models/ace_music/assets.cpp
         src/models/ace_music/decoder.cpp
         src/models/ace_music/denoiser.cpp
+        src/models/ace_music/duration.cpp
         src/models/ace_music/hybrid_stack.cpp
         src/models/ace_music/language_model.cpp
         src/models/ace_music/lyric_language.cpp

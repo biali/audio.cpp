@@ -128,6 +128,7 @@ lines from Q4_0 and all eight from Q8_0.
 | `stop_after` | `abc`, `semantic`, `audio` | `audio` | Generate a new ABC score or export codes (offline only), or render the song. |
 | `export_semantic` | bool | `false` | Include `semantic.json` alongside the audio. |
 | `duration_sec` | float, 0.08–600 | `30` | Requested duration. Generation can end earlier. |
+| `auto_duration` | bool | `false` | Keep the length the model plans for the song, held between 10 and 600 seconds. Offline only. Cannot be combined with `duration_sec` or `edit_song`. |
 | `language` | language code, `auto` | `auto` | Lyric language; automatic selection uses the plan and packaged language classifier. |
 | `num_inference_steps` | positive integer | `15` | Diffusion solver intervals. |
 | `sampler_mode` | `ab3`, `euler` | `ab3` | Diffusion integration method. |

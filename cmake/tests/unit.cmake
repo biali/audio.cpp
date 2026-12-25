@@ -4,11 +4,13 @@
 # Put those tests in models.cmake under ENGINE_BUILD_MODEL_TESTS.
 # Included only when ENGINE_BUILD_TESTS is enabled.
 
-# Song data and section joins (ACE Music)
+# Automatic length, song data and section joins (ACE Music)
 if (ace_music IN_LIST AUDIOCPP_LINKED_MODELS)
-    add_engine_test(ace_music_section_test tests/ace_music/section_test.cpp)
-    target_include_directories(ace_music_section_test PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/models/ace_music)
+    foreach(name IN ITEMS duration section)
+        add_engine_test(ace_music_${name}_test tests/ace_music/${name}_test.cpp)
+        target_include_directories(ace_music_${name}_test PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/src/models/ace_music)
+    endforeach()
 endif()
 
 # asr_chunk_progress_log

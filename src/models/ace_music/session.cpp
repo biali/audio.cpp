@@ -2,6 +2,7 @@
 #include "engine/models/ace_music/decoder.h"
 #include "engine/models/ace_music/language_model.h"
 #include "engine/models/ace_music/render.h"
+#include "duration.h"
 #include "section.h"
 #include "song_file.h"
 
@@ -425,6 +426,11 @@ private:
         return lyrics.empty() ? "[Instrumental]" : lyrics;
     }
 
+    static bool wants_auto_duration(const runtime::TaskRequest & request) {
+        return runtime::parse_bool_option(
+            runtime::find_option(request.options, {"auto_duration"}).value_or("false"), "auto_duration");
+    }
+
     // The language model's prompt, up to where its plan starts.
     static std::string chat_prompt(const std::string & caption, const std::string & lyrics, bool score) {
         const std::string user = "# Caption\n" + caption + "\n\n# Lyric\n" + lyrics + "\n";
@@ -519,6 +525,8 @@ private:
         runtime::validate_spec_backed_request_options(request.options, request.option_arrays, *contract_, "ACE Music");
         if (!request.text_input || request.text_input->text.empty() || request.audio_input)
             throw runtime::InvalidRequestError("ACE Music edit_song requires the song's caption as text and does not accept audio input");
+        if (wants_auto_duration(request))
+            throw runtime::InvalidRequestError("ACE Music edit_song keeps the song's length and does not accept auto_duration");
         const auto next_line = runtime::parse_int_option(request.options, {"next_line"}).value_or(0);
         const auto seed = runtime::parse_u32_option(request.options, {"seed"}).value_or(42);
         const auto depth = runtime::parse_int_option(request.options, {"loop_depth"}).value_or(assets_->default_loop_depth);
@@ -613,7 +621,12 @@ private:
             throw runtime::InvalidRequestError("ACE Music save_song requires stop_after=audio");
         song.export_semantic = song.semantic_only || runtime::parse_bool_option(
             runtime::find_option(request.options, {"export_semantic"}).value_or("false"), "export_semantic");
-        const auto duration = runtime::parse_positive_finite_float_option(request.options, {"duration_sec"}).value_or(30);
+        const bool auto_length = wants_auto_duration(request);
+        if (auto_length && request.options.count("duration_sec"))
+            throw runtime::InvalidRequestError("ACE Music accepts only one of auto_duration and duration_sec");
+        if (auto_length && streaming)
+            throw runtime::InvalidRequestError("ACE Music auto_duration requires offline mode");
+        auto duration = runtime::parse_positive_finite_float_option(request.options, {"duration_sec"}).value_or(30);
         const auto depth = runtime::parse_int_option(request.options, {"loop_depth"}).value_or(assets_->default_loop_depth);
         const auto steps = runtime::parse_int_option(request.options, {"num_inference_steps"}).value_or(15);
         const auto solver = runtime::find_option(request.options, {"sampler_mode"}).value_or("ab3");
@@ -641,7 +654,7 @@ private:
         const auto chat = chat_prompt(request.text_input->text, lyrics, score);
         std::string plan;
         io::ConfigMap metadata;
-        const auto duration_text = io::json::stringify_number(duration);
+        auto duration_text = io::json::stringify_number(duration);
         for (int attempt = 0; attempt < 5; ++attempt) {
             const auto tokens = sample_stage(chat + plan, "plan", seed, depth, 1024);
             plan += assets_->lm_tokenizer->decode(tokens);
@@ -651,8 +664,13 @@ private:
             plan.resize(end + 8);
             const std::regex duration_line(R"((^|\n)duration:[^\n]*)");
             std::smatch match;
-            if (!std::regex_search(plan, match, duration_line) ||
-                std::regex_replace(match.str(), std::regex(R"(^\s*duration:\s*)"), "") != duration_text) {
+            const bool found = std::regex_search(plan, match, duration_line);
+            const auto written = std::regex_replace(match.str(), std::regex(R"(^\s*duration:\s*)"), "");
+            if (auto_length) {
+                duration_text = auto_duration(written);
+                duration = std::stof(duration_text);
+            }
+            if (!found || written != duration_text) {
                 size_t cut = match.empty() ? plan.find("</think>") : static_cast<size_t>(match.position());
                 if (!match.empty() && plan[cut] == '\n')
                     ++cut;

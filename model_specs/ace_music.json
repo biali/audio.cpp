@@ -48,6 +48,13 @@
         "required": false
       },
       {
+        "name": "auto_duration",
+        "type": "bool",
+        "description": "Keep the length the model plans for the song, held between 10 and 600 seconds. Offline only. Cannot be combined with duration_sec or edit_song.",
+        "default": false,
+        "required": false
+      },
+      {
         "name": "language",
         "type": "string",
         "description": "Lyric language code; auto uses the model's plan, with zxx for instrumental music.",
