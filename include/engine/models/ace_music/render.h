@@ -7,9 +7,12 @@ namespace engine::models::ace_music {
 struct RenderRequest {
     std::vector<int32_t> music_tokens;
     std::vector<float> reference;
+    // The kept latents after the generated part; their first tail_redo rows are generated too and blended.
+    std::vector<float> tail;
     uint64_t seed = 42;
     int64_t steps = 15;
     int64_t redo = 0;
+    int64_t tail_redo = 0;
     bool full_context = false;
     std::string solver = "ab3";
 };

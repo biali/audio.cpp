@@ -48,6 +48,33 @@ with `stop_after=abc`.
 
 For a standalone export, use `--request-option stop_after=semantic --out-dir song`.
 
+## Rewrite a section
+
+`save_song` keeps what a later edit needs next to the audio: `<prefix>.plan`,
+`.tokens`, `.latents` and `.samples`. The folder must exist. Then `edit_song`
+writes one section of that song again. Supply the original caption, with the
+lyrics changed as you like.
+
+```bash
+build/debug/bin/audiocpp_cli --task gen --family ace_music \
+  --model ace-music-v1-flash-q8_0.gguf --backend cuda \
+  --text "Acoustic folk pop, female vocals and guitar" \
+  --request-option 'lyrics=[Verse]
+Morning light across the water
+We follow the river home' \
+  --request-option edit_song=songs/river --request-option section_start=12.4 \
+  --request-option section_end=18 --request-option next_line=3 \
+  --request-option save_song=songs/river-2 --seed 7 --out river-2.wav
+```
+
+Up to 16 music frames (640 ms) on each side of the section are rendered again
+and blended in. All other samples stay exactly the same. Set `next_line` to the
+line of the lyrics that the kept music after the section starts with. Every
+line counts, including blank lines and section labels. The model then reads the
+music after the section too, so the new part leads into it. A section cannot
+start at the very beginning of the song. Editing is offline only and does not
+support batching.
+
 ## Offline batching
 
 **Native offline batching is experimental.**
@@ -107,6 +134,10 @@ lines from Q4_0 and all eight from Q8_0.
 | `loop_depth` | `1`, `2`, `3` | `2` | Visits to the shared language-model core. |
 | `stream_chunk_policy` | `fixed`, `grow` | `fixed` | Streaming only. Use `grow` to receive the first audio sooner. |
 | `stream_frames_per_event` | integer, 32–768 | `768` | Streaming render window in music frames, including overlap. One frame is 40 ms. |
+| `save_song` | path prefix | unset | Save the song's plan, tokens, latents and samples for `edit_song`. With `edit_song`, saves the new state. |
+| `edit_song` | path prefix | unset | Write a section of a saved song again. Offline only. |
+| `section_start`, `section_end` | float, seconds | unset | The section. Required with `edit_song`. |
+| `next_line` | integer | `0` | Line of `lyrics`, counted from 1, that the kept music after the section starts with. `0` means unknown. |
 | `generate_score` | bool | `false` | Generate an ABC score before music tokens and return it as `score.abc`. |
 | `abc` | string | unset | Supply ABC notation instead of generating a score. |
 | `abc_file` | path | unset | Read ABC from a local file instead of inline `abc`. |

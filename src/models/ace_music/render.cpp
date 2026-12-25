@@ -77,9 +77,13 @@ std::vector<float> render_latents(Denoiser & denoiser, const TextConditioning & 
                                  const std::vector<float> & silence, const RenderRequest & request) {
     const auto frames = static_cast<int64_t>(request.music_tokens.size());
     const auto reference_frames = static_cast<int64_t>(request.reference.size() / 128);
+    const auto tail_frames = static_cast<int64_t>(request.tail.size() / 128);
     if (frames < 1 || (!request.full_context && frames > 768) || request.steps < 1 ||
         (request.solver != "ab3" && request.solver != "euler") || silence.empty() || silence.size() % 128 ||
-        request.reference.size() % 128 || request.redo < 0 || request.redo > reference_frames || reference_frames >= frames)
+        request.reference.size() % 128 || request.redo < 0 || request.redo > reference_frames || reference_frames >= frames ||
+        request.tail.size() % 128 || request.tail_redo < 0 || request.tail_redo > tail_frames ||
+        reference_frames + tail_frames > frames ||
+        reference_frames - request.redo >= frames - tail_frames + request.tail_redo)
         throw std::invalid_argument("Invalid ACE Music flow window, reference or solver settings");
     const auto padded = frames + (request.full_context ? frames % 2 : 0);
     auto codes = request.music_tokens;
@@ -96,12 +100,15 @@ std::vector<float> render_latents(Denoiser & denoiser, const TextConditioning & 
         mask.back() = 0;
     denoiser.prepare(text, codes, source, mask);
     const auto locked = (reference_frames - request.redo) * 128;
+    const auto tail_begin = (frames - tail_frames) * 128, after = tail_begin + request.tail_redo * 128;
     const auto evaluate = [&](const std::vector<float> & x0, const std::vector<float> & eps, float t) {
         std::vector<float> value(source.size());
         for (size_t i = 0; i < value.size(); ++i) {
             value[i] = (1 - t) * x0[i] + t * eps[i];
             if (static_cast<int64_t>(i) < locked)
                 value[i] = (1 - t) * request.reference[i] + t * random[i];
+            if (tail_frames && static_cast<int64_t>(i) >= after && static_cast<int64_t>(i) < frames * 128)
+                value[i] = (1 - t) * request.tail[i - tail_begin] + t * random[i];
             if (static_cast<int64_t>(i) >= frames * 128)
                 value[i] = source[i];
         }
@@ -151,6 +158,15 @@ std::vector<float> render_latents(Denoiser & denoiser, const TextConditioning & 
         for (int64_t channel = 0; channel < 128; ++channel) {
             const auto index = static_cast<size_t>(locked + row * 128 + channel);
             x0[index] = request.reference[index] + blend * (x0[index] - request.reference[index]);
+        }
+    }
+    std::copy(request.tail.begin() + request.tail_redo * 128, request.tail.end(), x0.begin() + after);
+    for (int64_t row = 0; row < request.tail_redo; ++row) {
+        const auto blend = request.tail_redo == 1 ? 1.0F : 1.0F - static_cast<float>(row) / static_cast<float>(request.tail_redo - 1);
+        for (int64_t channel = 0; channel < 128; ++channel) {
+            const auto kept = request.tail[static_cast<size_t>(row * 128 + channel)];
+            auto & value = x0[static_cast<size_t>(tail_begin + row * 128 + channel)];
+            value = kept + blend * (value - kept);
         }
     }
     if (!std::all_of(x0.begin(), x0.end(), [](float value) { return std::isfinite(value); }))

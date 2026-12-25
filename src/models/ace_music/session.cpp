@@ -2,6 +2,8 @@
 #include "engine/models/ace_music/decoder.h"
 #include "engine/models/ace_music/language_model.h"
 #include "engine/models/ace_music/render.h"
+#include "section.h"
+#include "song_file.h"
 
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/io/filesystem.h"
@@ -30,6 +32,7 @@
 #include <sstream>
 #include <string_view>
 #include <thread>
+#include <utility>
 
 namespace engine::models::ace_music {
 namespace {
@@ -143,8 +146,11 @@ class Session final : public runtime::RuntimeSessionBase, public runtime::IOffli
 
     std::vector<int32_t> sample_stage(const std::string & prefix, const std::string & stage,
                                      uint64_t seed, int64_t depth, int64_t maximum,
-                                     const std::function<void(int32_t, bool)> & consume = {}) {
+                                     const std::function<void(int32_t, bool)> & consume = {},
+                                     const std::vector<int32_t> & context = {}, const std::vector<int32_t> & kept = {}) {
         auto ids = assets_->lm_tokenizer->encode(prefix, true);
+        ids.insert(ids.end(), context.begin(), context.end());
+        ids.insert(ids.end(), kept.begin(), kept.end());
         if (static_cast<int64_t>(ids.size()) + maximum > 24576)
             throw runtime::InvalidRequestError("ACE Music prompt and generation exceed the 24576-token context");
         const auto offset = stage == "music" ? std::min({music_first_, eos_, im_end_}) : 0;
@@ -155,7 +161,8 @@ class Session final : public runtime::RuntimeSessionBase, public runtime::IOffli
         if (capacity > 24576)
             throw runtime::InvalidRequestError("ACE Music kv_cache_alignment exceeds the 24576-token context after padding");
         auto scores = lm_->prefill(ids, depth, capacity, offset, count);
-        std::vector<int32_t> generated;
+        // Kept music counts for the repetition penalty and the sampler's position.
+        std::vector<int32_t> generated = kept;
         std::mt19937 random(static_cast<uint32_t>(seed));
         for (int64_t i = 0; i < maximum; ++i) {
             const auto selected = sample(scores, generated, stage, seed, random, offset);
@@ -171,6 +178,7 @@ class Session final : public runtime::RuntimeSessionBase, public runtime::IOffli
             if (i + 1 < maximum)
                 scores = lm_->step(selected);
         }
+        generated.erase(generated.begin(), generated.begin() + static_cast<std::ptrdiff_t>(kept.size()));
         debug::trace_log_scalar("ace_music." + stage + ".tokens", generated.size());
         return generated;
     }
@@ -386,7 +394,7 @@ private:
     void reset_stream_state() override {}
 
     struct Song {
-        std::string prefix, solver;
+        std::string prefix, solver, plan, save_path;
         bool score_only = false;
         bool semantic_only = false;
         bool export_semantic = false;
@@ -400,7 +408,170 @@ private:
         int64_t rendered = 0;
     };
 
+    static io::ConfigMap plan_metadata(const std::string & plan) {
+        auto body = plan.substr(0, plan.find("</think>"));
+        if (body.rfind("<think>", 0) == 0)
+            body.erase(0, 7);
+        return io::yaml::parse_scalar_mapping(body);
+    }
+
+    static std::string plan_field(const io::ConfigMap & metadata, const std::string & key) {
+        const auto found = metadata.find(key);
+        return found == metadata.end() || found->second.empty() || found->second == "unknown" ? "N/A" : found->second;
+    }
+
+    static std::string lyrics_option(const runtime::TaskRequest & request) {
+        const auto lyrics = runtime::find_option(request.options, {"lyrics"}).value_or("");
+        return lyrics.empty() ? "[Instrumental]" : lyrics;
+    }
+
+    // The language model's prompt, up to where its plan starts.
+    static std::string chat_prompt(const std::string & caption, const std::string & lyrics, bool score) {
+        const std::string user = "# Caption\n" + caption + "\n\n# Lyric\n" + lyrics + "\n";
+        if (text::count_codepoints(user) > 4096)
+            throw runtime::InvalidRequestError("ACE Music caption and lyrics must fit a 4096-character prompt");
+        return "<|im_start|>system\n# Instruction\nGenerate audio semantic tokens based on the given conditions:<|im_end|>\n"
+            "<|im_start|>user\n" + user + "\n\n# Reference\nnone\nuse_abc: " + (score ? "true" : "false") +
+            "<|im_end|>\n<|im_start|>assistant\n";
+    }
+
+    // The renderer's caption and lyric prompts.
+    std::pair<std::string, std::string> render_prompts(const runtime::TaskRequest & request, const io::ConfigMap & metadata,
+                                                       const std::string & lyrics, double duration) const {
+        const auto field = [&](const std::string & key) { return plan_field(metadata, key); };
+        const auto caption = field("caption") == "N/A" ? request.text_input->text : field("caption");
+        auto language = runtime::find_option(request.options, {"language"}).value_or("auto");
+        if (language == "auto")
+            language = field("language");
+        language = assets_->lyric_language->resolve(language, lyrics);
+        return {"# Instruction\nGenerate audio semantic tokens based on the given conditions:\n\n# Caption\n" +
+            caption + "\n\n# Metas\n- bpm: " + field("bpm") + "\n- timesignature: " + field("timesignature") +
+            "\n- keyscale: " + field("keyscale") + "\n- duration: " +
+            std::to_string(static_cast<int64_t>(std::ceil(duration))) + " seconds\n<|endoftext|>\n",
+            "# Languages\n" + language + "\n\n# Lyric\n" + lyrics + "<|endoftext|>\n"};
+    }
+
+    void restore_language_model() {
+        if (!stage_release_) return;
+        if (dit_) dit_->release_buffers();
+        if (decoder_) decoder_->release_buffers();
+        lm_->restore_weights();
+    }
+
+    // Samples the music of [start, end) again and returns all tokens of the song. The model only goes on from music,
+    // so with read_rest it reads what follows the section first, then what comes before it.
+    std::vector<int32_t> write_section(const std::string & prefix, const std::vector<int32_t> & tokens, int64_t start,
+                                       int64_t end, bool read_rest, uint64_t seed, int64_t depth) {
+        std::vector<int32_t> codes(tokens.begin(), tokens.begin() + start), rest(tokens.begin() + end, tokens.end());
+        for (auto & id : codes) id += music_first_;
+        for (auto & id : rest) id += music_first_;
+        const auto context = read_rest ? rest : std::vector<int32_t>{};
+        for (int64_t retry = 0; static_cast<int64_t>(codes.size()) < end; ++retry) {
+            if (retry > 5)
+                throw std::runtime_error("ACE Music keeps ending the song inside this section. Try another seed or a shorter section");
+            // The model ended the song too early. Step back a little further each time.
+            if (retry) codes.resize(std::max<int64_t>(start, static_cast<int64_t>(codes.size()) - 50 * retry));
+            const auto written = sample_stage(prefix, "music", seed + 1 + retry, depth,
+                                              end - static_cast<int64_t>(codes.size()), {}, context, codes);
+            for (const auto id : written)
+                if (id >= music_first_ && id <= music_last_) codes.push_back(id);
+            debug::trace_log_scalar("ace_music.edit.retry", retry);
+        }
+        codes.insert(codes.end(), rest.begin(), rest.end());
+        for (auto & id : codes) id -= music_first_;
+        return codes;
+    }
+
+    // Renders the frames [start, end) of a song whose tokens changed there and joins them into its latents and samples.
+    void render_section(SongFile & song, const TextConditioning & text, int64_t start, int64_t end,
+                        uint64_t seed, int64_t steps, const std::string & solver) {
+        const auto total = static_cast<int64_t>(song.tokens.size());
+        const auto begin = std::max<int64_t>(0, start - kContext), finish = std::min(total, end + kContext);
+        const auto before = std::min(kMargin, start), after = std::min(kMargin, total - end);
+        RenderRequest window;
+        window.music_tokens.assign(song.tokens.begin() + begin, song.tokens.begin() + finish);
+        window.reference.assign(song.latents.begin() + begin * 128, song.latents.begin() + start * 128);
+        window.tail.assign(song.latents.begin() + end * 128, song.latents.begin() + finish * 128);
+        window.redo = before;
+        window.tail_redo = after;
+        window.seed = seed;
+        window.steps = steps;
+        window.solver = solver;
+        window.full_context = true;
+        const auto latents = render_latents(*dit_, text, silence_, window);
+        std::vector<float> decoded;
+        decoder_->decode(latents, 0, [&](const std::vector<float> & piece) {
+            decoded.insert(decoded.end(), piece.begin(), piece.end());
+        });
+        const auto first = (start - before) * kSamples, last = (end + after) * kSamples;
+        join(song.samples, decoded, begin * kSamples, first, last, after > 0);
+        std::copy(latents.begin(), latents.end(), song.latents.begin() + begin * 128);
+        debug::trace_log_scalar("ace_music.edit.first_sample", first);
+        debug::trace_log_scalar("ace_music.edit.last_sample", last);
+        debug::trace_log_scalar("ace_music.edit.window_frames", finish - begin);
+    }
+
+    // Writes section_start to section_end of a saved song again and keeps the rest.
+    // Follows acemusic/section.py and acemusic/lm/stages.py in ACE-Music/ACE-Music-V1-Flash PR #266.
+    runtime::TaskResult edit_song(const runtime::TaskRequest & request, const std::string & source) {
+        const auto started = std::chrono::steady_clock::now();
+        require_prepared("ACE Music edit");
+        runtime::validate_spec_backed_request_options(request.options, request.option_arrays, *contract_, "ACE Music");
+        if (!request.text_input || request.text_input->text.empty() || request.audio_input)
+            throw runtime::InvalidRequestError("ACE Music edit_song requires the song's caption as text and does not accept audio input");
+        const auto next_line = runtime::parse_int_option(request.options, {"next_line"}).value_or(0);
+        const auto seed = runtime::parse_u32_option(request.options, {"seed"}).value_or(42);
+        const auto depth = runtime::parse_int_option(request.options, {"loop_depth"}).value_or(assets_->default_loop_depth);
+        const auto steps = runtime::parse_int_option(request.options, {"num_inference_steps"}).value_or(15);
+        const auto solver = runtime::find_option(request.options, {"sampler_mode"}).value_or("ab3");
+        const auto lyrics = lyrics_option(request);
+        if (steps < 1)
+            throw runtime::InvalidRequestError("ACE Music num_inference_steps must be positive");
+        auto song = read_song(source);
+        const auto total = static_cast<int64_t>(song.tokens.size());
+        // Sections start and end on even frames.
+        const auto frame = [&](const char * name) {
+            const auto seconds = runtime::parse_finite_float_option(request.options, {name});
+            if (!seconds || *seconds < 0)
+                throw runtime::InvalidRequestError(std::string("ACE Music edit_song requires ") + name + " in seconds");
+            return std::min<int64_t>(std::llround(double(*seconds) * 25 / 2) * 2, total);
+        };
+        const auto start = frame("section_start"), end = frame("section_end");
+        if (start < 2 || end <= start)
+            throw runtime::InvalidRequestError("ACE Music edit_song requires a section after the start of the song");
+        const auto metadata = plan_metadata(song.plan);
+        const double length = std::stod(plan_field(metadata, "duration"));
+
+        const bool read_rest = next_line > 0 && end < total;
+        auto plan = song.plan;
+        if (read_rest) {
+            const auto longer = static_cast<int64_t>(std::max(length, std::min(std::round(length * 1.5), 600.0)));
+            plan = std::regex_replace(plan, std::regex(R"((^|\n)duration:[^\n]*)"), "$1duration: " + std::to_string(longer));
+        }
+        const auto prefix = chat_prompt(request.text_input->text, read_rest ? lyrics_around(lyrics, next_line) : lyrics, false) +
+            plan + "\n\n";
+        const auto prompts = render_prompts(request, metadata, lyrics, length);
+        restore_language_model();
+        song.tokens = write_section(prefix, song.tokens, start, end, read_rest, seed, depth);
+        const auto text = encoders_->encode(prompts.first, prompts.second);
+        if (stage_release_) {
+            lm_->release_buffers();
+            prepare_renderer_();
+        }
+        render_section(song, text, start, end, seed, steps, solver);
+        if (const auto path = runtime::find_option(request.options, {"save_song"}))
+            write_song(*path, song);
+        runtime::TaskResult result;
+        result.audio_output = runtime::AudioBuffer{48000, 2, std::move(song.samples)};
+        debug::timing_log_scalar("session.wall_ms", debug::elapsed_ms(started));
+        return result;
+    }
+
     runtime::TaskResult generate(const runtime::TaskRequest & request, bool streaming) {
+        if (const auto source = runtime::find_option(request.options, {"edit_song"})) {
+            if (streaming) throw runtime::InvalidRequestError("ACE Music edit_song requires offline mode");
+            return edit_song(request, *source);
+        }
         const auto started = std::chrono::steady_clock::now();
         std::vector<Song> songs;
         const auto policy = streaming
@@ -422,14 +593,12 @@ private:
 
     Song plan_song(const runtime::TaskRequest & request, bool streaming = false) {
         require_prepared("ACE Music generation");
-        if (stage_release_) {
-            if (dit_) dit_->release_buffers();
-            if (decoder_) decoder_->release_buffers();
-            lm_->restore_weights();
-        }
+        restore_language_model();
         runtime::validate_spec_backed_request_options(request.options, request.option_arrays, *contract_, "ACE Music");
         if (!request.text_input || request.text_input->text.empty() || request.audio_input)
             throw runtime::InvalidRequestError("ACE Music requires a caption as text and does not accept audio input");
+        if (request.options.count("edit_song"))
+            throw runtime::InvalidRequestError("ACE Music edit_song does not support batching");
         const auto seed = runtime::parse_u32_option(request.options, {"seed"}).value_or(42);
         Song song;
         const auto stop_after = runtime::find_option(request.options, {"stop_after"}).value_or("audio");
@@ -439,6 +608,9 @@ private:
         song.semantic_only = stop_after == "semantic";
         if (streaming && (song.score_only || song.semantic_only))
             throw runtime::InvalidRequestError("ACE Music stop_after=" + stop_after + " requires offline mode");
+        song.save_path = runtime::find_option(request.options, {"save_song"}).value_or("");
+        if (!song.save_path.empty() && (song.score_only || song.semantic_only))
+            throw runtime::InvalidRequestError("ACE Music save_song requires stop_after=audio");
         song.export_semantic = song.semantic_only || runtime::parse_bool_option(
             runtime::find_option(request.options, {"export_semantic"}).value_or("false"), "export_semantic");
         const auto duration = runtime::parse_positive_finite_float_option(request.options, {"duration_sec"}).value_or(30);
@@ -465,15 +637,8 @@ private:
         const bool score = generate_score || song.score_only || !abc.empty();
         if (duration > 600 || duration < .08 || steps < 1)
             throw runtime::InvalidRequestError("ACE Music duration_sec must be 0.08–600 and num_inference_steps must be positive");
-        auto lyrics = runtime::find_option(request.options, {"lyrics"}).value_or("");
-        if (lyrics.empty())
-            lyrics = "[Instrumental]";
-        const std::string user = "# Caption\n" + request.text_input->text + "\n\n# Lyric\n" + lyrics + "\n";
-        if (text::count_codepoints(user) > 4096)
-            throw runtime::InvalidRequestError("ACE Music caption and lyrics must fit a 4096-character prompt");
-        const auto chat = "<|im_start|>system\n# Instruction\nGenerate audio semantic tokens based on the given conditions:<|im_end|>\n"
-            "<|im_start|>user\n" + user + "\n\n# Reference\nnone\nuse_abc: " + (score ? "true" : "false") +
-            "<|im_end|>\n<|im_start|>assistant\n";
+        const auto lyrics = lyrics_option(request);
+        const auto chat = chat_prompt(request.text_input->text, lyrics, score);
         std::string plan;
         io::ConfigMap metadata;
         const auto duration_text = io::json::stringify_number(duration);
@@ -494,28 +659,13 @@ private:
                 plan = plan.substr(0, cut) + "duration: " + duration_text + "\n";
                 continue;
             }
-            auto body = plan.substr(0, plan.size() - 8);
-            if (body.rfind("<think>", 0) == 0)
-                body.erase(0, 7);
-            metadata = io::yaml::parse_scalar_mapping(body);
+            metadata = plan_metadata(plan);
             break;
         }
         if (metadata.empty())
             throw std::runtime_error("ACE Music failed to produce a complete duration-conditioned plan");
-        const auto field = [&](const std::string & key) {
-            const auto found = metadata.find(key);
-            return found == metadata.end() || found->second.empty() || found->second == "unknown" ? "N/A" : found->second;
-        };
-        const auto caption = field("caption") == "N/A" ? request.text_input->text : field("caption");
-        auto language = runtime::find_option(request.options, {"language"}).value_or("auto");
-        if (language == "auto")
-            language = field("language");
-        language = assets_->lyric_language->resolve(language, lyrics);
-        const auto prompt = "# Instruction\nGenerate audio semantic tokens based on the given conditions:\n\n# Caption\n" +
-            caption + "\n\n# Metas\n- bpm: " + field("bpm") + "\n- timesignature: " + field("timesignature") +
-            "\n- keyscale: " + field("keyscale") + "\n- duration: " +
-            std::to_string(static_cast<int64_t>(std::ceil(duration))) + " seconds\n<|endoftext|>\n";
-        const auto lyric = "# Languages\n" + language + "\n\n# Lyric\n" + lyrics + "<|endoftext|>\n";
+        const auto prompts = render_prompts(request, metadata, lyrics, duration);
+        song.plan = plan;
         auto prefix = chat + plan;
         if (score && abc.empty()) {
             const auto tokens = sample_stage(prefix + "\n<abc>\n", "abc", seed, depth, 8192);
@@ -539,7 +689,7 @@ private:
         song.maximum = maximum;
         song.steps = steps;
         if (!song.semantic_only) {
-            song.text = encoders_->encode(prompt, lyric);
+            song.text = encoders_->encode(prompts.first, prompts.second);
             song.result.audio_output = runtime::AudioBuffer{48000, 2, {}};
         }
         return song;
@@ -676,6 +826,13 @@ private:
         for (auto & pending : pending_renders)
             if (pending.done.valid()) pending.done.get();
         for (auto & song : songs) {
+            if (!song.save_path.empty()) {
+                auto & samples = song.result.audio_output->samples;
+                SongFile file{song.plan, song.codes, std::move(song.retained), std::move(samples)};
+                for (auto & id : file.tokens) id -= music_first_;
+                write_song(song.save_path, file);
+                samples = std::move(file.samples);
+            }
             if (!song.export_semantic) continue;
             std::ostringstream json;
             json << '[';

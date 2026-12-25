@@ -2808,7 +2808,9 @@ audiocpp_add_model(ace_music
         src/models/ace_music/language_model.cpp
         src/models/ace_music/lyric_language.cpp
         src/models/ace_music/render.cpp
+        src/models/ace_music/section.cpp
         src/models/ace_music/session.cpp
+        src/models/ace_music/song_file.cpp
         src/models/ace_music/text_encoders.cpp
     INCLUDES
         engine/models/ace_music/loader.h

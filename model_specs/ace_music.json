@@ -61,6 +61,40 @@
         "required": false
       },
       {
+        "name": "save_song",
+        "type": "string",
+        "description": "Path prefix for the song's plan, tokens, latents and samples, which edit_song reads.",
+        "required": false
+      },
+      {
+        "name": "edit_song",
+        "type": "string",
+        "description": "Path prefix of a saved song. Writes the music from section_start to section_end again and keeps the rest. Offline only.",
+        "required": false
+      },
+      {
+        "name": "section_start",
+        "type": "float",
+        "description": "Start of the section in seconds. Required with edit_song.",
+        "min": 0,
+        "required": false
+      },
+      {
+        "name": "section_end",
+        "type": "float",
+        "description": "End of the section in seconds. Required with edit_song.",
+        "min": 0,
+        "required": false
+      },
+      {
+        "name": "next_line",
+        "type": "int",
+        "description": "The line of the lyrics that the kept music after the section starts with, counted from 1 over every line. 0 means unknown.",
+        "min": 0,
+        "default": 0,
+        "required": false
+      },
+      {
         "name": "abc_file",
         "type": "string",
         "description": "Server-local path to an external ABC score.",
