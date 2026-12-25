@@ -51,9 +51,11 @@ For a standalone export, use `--request-option stop_after=semantic --out-dir son
 ## Rewrite a section
 
 `save_song` keeps what a later edit needs next to the audio: `<prefix>.plan`,
-`.tokens`, `.latents` and `.samples`. The folder must exist. Then `edit_song`
-writes one section of that song again. Supply the original caption, with the
-lyrics changed as you like.
+`.tokens`, `.latents` and `.samples`. The folder must exist. Use a new prefix for
+every save: the files are written one after the other, so overwriting a song and
+being interrupted can leave a mix of two songs. Then `edit_song` writes one
+section of that song again. Supply the original caption, with the lyrics changed
+as you like.
 
 ```bash
 build/debug/bin/audiocpp_cli --task gen --family ace_music \
@@ -74,6 +76,10 @@ line counts, including blank lines and section labels. The model then reads the
 music after the section too, so the new part leads into it. A section cannot
 start at the very beginning of the song. Editing is offline only and does not
 support batching.
+
+An edit keeps the song's length and returns audio only. It ignores `duration_sec`,
+`stop_after`, `export_semantic`, `generate_score`, `abc`, `abc_file`,
+`stream_chunk_policy` and `stream_frames_per_event`.
 
 ## Offline batching
 
@@ -135,7 +141,7 @@ lines from Q4_0 and all eight from Q8_0.
 | `loop_depth` | `1`, `2`, `3` | `2` | Visits to the shared language-model core. |
 | `stream_chunk_policy` | `fixed`, `grow` | `fixed` | Streaming only. Use `grow` to receive the first audio sooner. |
 | `stream_frames_per_event` | integer, 32–768 | `768` | Streaming render window in music frames, including overlap. One frame is 40 ms. |
-| `save_song` | path prefix | unset | Save the song's plan, tokens, latents and samples for `edit_song`. With `edit_song`, saves the new state. |
+| `save_song` | path prefix | unset | Save the song's plan, tokens, latents and samples for `edit_song`, under a new prefix in an existing folder. With `edit_song`, saves the new state. |
 | `edit_song` | path prefix | unset | Write a section of a saved song again. Offline only. |
 | `section_start`, `section_end` | float, seconds | unset | The section. Required with `edit_song`. |
 | `next_line` | integer | `0` | Line of `lyrics`, counted from 1, that the kept music after the section starts with. `0` means unknown. |

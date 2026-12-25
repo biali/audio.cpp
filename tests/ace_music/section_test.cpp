@@ -158,6 +158,19 @@ void test_a_failed_write_is_reported(const TempFolder & folder) {
     throw std::runtime_error("write_song did not report a folder that is not there");
 }
 
+void test_the_folder_of_a_new_song_must_exist(const TempFolder & folder) {
+    require_song_folder(folder.prefix("new"));
+    require_song_folder("new");
+    for (const std::string prefix : {"no/such/folder/song", "same.plan/song"}) {
+        try {
+            require_song_folder(folder.prefix(prefix));
+        } catch (const engine::runtime::InvalidRequestError &) {
+            continue;
+        }
+        throw std::runtime_error("accepted " + prefix);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -173,6 +186,7 @@ int main() {
         {"a_saved_song_reads_back_the_same", [&] { test_a_saved_song_reads_back_the_same(folder); }},
         {"files_that_do_not_match_are_refused", [&] { test_files_that_do_not_match_are_refused(folder); }},
         {"a_failed_write_is_reported", [&] { test_a_failed_write_is_reported(folder); }},
+        {"the_folder_of_a_new_song_must_exist", [&] { test_the_folder_of_a_new_song_must_exist(folder); }},
     };
     int failed = 0;
     for (const auto & [name, run] : tests) {

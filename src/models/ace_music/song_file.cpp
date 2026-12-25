@@ -4,6 +4,7 @@
 #include "engine/framework/runtime/errors.h"
 
 #include <algorithm>
+#include <filesystem>
 #include <fstream>
 #include <stdexcept>
 
@@ -48,6 +49,12 @@ SongFile read_song(const std::string & prefix) {
         std::any_of(song.tokens.begin(), song.tokens.end(), [](int32_t id) { return id < 0 || id >= 32768; }))
         throw runtime::InvalidRequestError("ACE Music saved song's files do not match: " + prefix);
     return song;
+}
+
+void require_song_folder(const std::string & prefix) {
+    const auto folder = std::filesystem::path(prefix).parent_path();
+    if (!folder.empty() && !io::is_existing_directory(folder))
+        throw runtime::InvalidRequestError("ACE Music save_song folder does not exist: " + folder.string());
 }
 
 void write_song(const std::string & prefix, const SongFile & song) {

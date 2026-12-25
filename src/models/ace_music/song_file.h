@@ -20,6 +20,8 @@ struct SongFile {
 // The song is kept in <prefix>.plan, .tokens, .latents and .samples.
 // Throws runtime::InvalidRequestError when a file is missing or the files do not belong together.
 SongFile read_song(const std::string & prefix);
+// Throws runtime::InvalidRequestError when the folder that prefix lies in does not exist.
+void require_song_folder(const std::string & prefix);
 void write_song(const std::string & prefix, const SongFile & song);
 
 } // namespace engine::models::ace_music
