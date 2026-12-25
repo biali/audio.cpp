@@ -20,6 +20,7 @@
 
 #include "engine/framework/core/host_memory.h"
 #include "engine/framework/core/load_progress.h"
+#include "engine/framework/core/run_progress.h"
 #include "engine/framework/debug/trace.h"
 #include "engine/framework/io/json.h"
 #include "engine/framework/model_spec/metadata.h"
@@ -872,6 +873,7 @@ ServerState::TimedTaskResult ServerState::run_model(
     const engine::runtime::TaskRequest & request,
     std::optional<int> busy_timeout_ms) {
     BusyGuard::Lock lock = acquire_model_run(model, busy_timeout_ms);
+    const engine::core::RunProgressScope progress;
     // The client may have given up while this request waited its turn.
     throw_if_client_disconnected();
     ensure_model_loaded_locked(model);
@@ -919,6 +921,7 @@ ServerState::TimedTaskResult ServerState::run_streaming_model_impl(
     const std::function<void(const engine::runtime::StreamEvent &)> & event_sink,
     std::optional<int> busy_timeout_ms, bool include_artifacts) {
     BusyGuard::Lock lock = acquire_model_run(model, busy_timeout_ms);
+    const engine::core::RunProgressScope progress;
     throw_if_client_disconnected();
     ensure_model_loaded_locked(model);
     if (model.streaming == nullptr) {
@@ -1655,6 +1658,7 @@ HttpResponse ServerState::handle_batch_transcriptions_multipart(
         filenames = std::move(filenames),
         busy_timeout_ms](HttpStreamWriter & writer) {
         BusyGuard::Lock lock = acquire_model_run(*model_ptr, busy_timeout_ms);
+        const engine::core::RunProgressScope progress;
         ensure_model_loaded_locked(*model_ptr);
         auto * batched = dynamic_cast<engine::runtime::IBatchedOfflineVoiceTaskSession *>(model_ptr->session.get());
         if (batched == nullptr) {
@@ -2270,6 +2274,7 @@ HttpResponse ServerState::handle_generic_batch(const std::string & body_text) {
         requests = std::move(requests),
         busy_timeout_ms](HttpStreamWriter & writer) {
         BusyGuard::Lock lock = acquire_model_run(*model_ptr, busy_timeout_ms);
+        const engine::core::RunProgressScope progress;
         ensure_model_loaded_locked(*model_ptr);
         auto * batched = dynamic_cast<engine::runtime::IBatchedOfflineVoiceTaskSession *>(
             model_ptr->session.get());

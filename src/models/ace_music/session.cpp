@@ -3,9 +3,11 @@
 #include "engine/models/ace_music/language_model.h"
 #include "engine/models/ace_music/render.h"
 #include "duration.h"
+#include "render_windows.h"
 #include "section.h"
 #include "song_file.h"
 
+#include "engine/framework/core/run_progress.h"
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/io/filesystem.h"
 #include "engine/framework/io/json.h"
@@ -407,6 +409,7 @@ private:
         std::vector<float> retained, pending;
         int64_t committed = 0;
         int64_t rendered = 0;
+        int64_t expected = 0;  // frames, for the progress
     };
 
     static io::ConfigMap plan_metadata(const std::string & plan) {
@@ -479,13 +482,20 @@ private:
         for (auto & id : codes) id += music_first_;
         for (auto & id : rest) id += music_first_;
         const auto context = read_rest ? rest : std::vector<int32_t>{};
+        // After a step back this waits at the furthest token until the section has grown past it again.
+        int64_t furthest = 0;
         for (int64_t retry = 0; static_cast<int64_t>(codes.size()) < end; ++retry) {
             if (retry > 5)
                 throw std::runtime_error("ACE Music keeps ending the song inside this section. Try another seed or a shorter section");
             // The model ended the song too early. Step back a little further each time.
             if (retry) codes.resize(std::max<int64_t>(start, static_cast<int64_t>(codes.size()) - 50 * retry));
+            auto place = static_cast<int64_t>(codes.size()) - start;
+            const auto count = [&](int32_t id, bool) {
+                if (id >= music_first_ && id <= music_last_) furthest = std::max(furthest, ++place);
+                core::report_progress("music", furthest, end - start);
+            };
             const auto written = sample_stage(prefix, "music", seed + 1 + retry, depth,
-                                              end - static_cast<int64_t>(codes.size()), {}, context, codes);
+                                              end - static_cast<int64_t>(codes.size()), count, context, codes);
             for (const auto id : written)
                 if (id >= music_first_ && id <= music_last_) codes.push_back(id);
             debug::trace_log_scalar("ace_music.edit.retry", retry);
@@ -513,8 +523,10 @@ private:
         window.full_context = true;
         const auto latents = render_latents(*dit_, text, silence_, window);
         std::vector<float> decoded;
+        core::report_progress("decode", 0, finish - begin);
         decoder_->decode(latents, 0, [&](const std::vector<float> & piece) {
             decoded.insert(decoded.end(), piece.begin(), piece.end());
+            core::report_progress("decode", static_cast<int64_t>(decoded.size()) / (2 * kSamples), finish - begin);
         });
         const auto first = (start - before) * kSamples, last = (end + after) * kSamples;
         join(song.samples, decoded, begin * kSamples, first, last, after > 0);
@@ -567,6 +579,7 @@ private:
         const auto prefix = chat_prompt(request.text_input->text, read_rest ? lyrics_around(lyrics, next_line) : lyrics, false) +
             plan + "\n\n";
         const auto prompts = render_prompts(request, metadata, lyrics, length);
+        core::report_progress("music", 0, end - start);
         restore_language_model();
         song.tokens = write_section(prefix, song.tokens, start, end, read_rest, seed, depth);
         const auto text = encoders_->encode(prompts.first, prompts.second);
@@ -661,6 +674,7 @@ private:
         std::string plan;
         io::ConfigMap metadata;
         auto duration_text = io::json::stringify_number(duration);
+        core::report_progress("plan", 0, 0);
         restore_language_model();
         for (int attempt = 0; attempt < 5; ++attempt) {
             const auto tokens = sample_stage(chat + plan, "plan", seed, depth, 1024);
@@ -711,7 +725,7 @@ private:
         song.solver = solver;
         song.seed = seed;
         song.depth = depth;
-        song.maximum = maximum;
+        song.maximum = song.expected = maximum;
         song.steps = steps;
         if (!song.semantic_only) {
             song.text = encoders_->encode(prompts.first, prompts.second);
@@ -724,6 +738,18 @@ private:
                         runtime::StreamingAudioChunkPolicy policy = runtime::StreamingAudioChunkPolicy::Fixed,
                         int64_t window_frames = kMaxWindowFrames) {
         const auto max_overlap = std::min<int64_t>(256, window_frames / 2);
+        const bool grow = policy == runtime::StreamingAudioChunkPolicy::Grow;
+        // The progress covers all songs of a batch.
+        int64_t tokens_written = 0, tokens_total = 0, steps_before = 0;
+        for (const auto & song : songs) tokens_total += song.maximum;
+        core::report_progress("music", 0, tokens_total);
+        const auto count_token = [&] { core::report_progress("music", ++tokens_written, tokens_total); };
+        const auto count_steps = [&] {
+            int64_t steps = 0;
+            for (const auto & song : songs)
+                steps += song.steps * count_windows(song.expected, window_frames, max_overlap, grow);
+            return steps;
+        };
         bool first_audio = true;
         const auto publish = [&](Song & song, std::vector<float> samples, bool final) {
             if (samples.empty())
@@ -753,6 +779,10 @@ private:
             const auto fade = pending.size() / 2;
             size_t offset = 0;
             std::vector<float> next_pending;
+            // Earlier windows are decoded as part of "sound", so that "decode" comes last and only once.
+            const auto decode_frames = end - committed / kSamples;
+            const bool last = window.steps_before + window.steps == window.steps_total;
+            if (last) core::report_progress("decode", 0, decode_frames);
             decoder_->decode(latent, committed - start * 1920, [&](const std::vector<float> & piece) {
                 auto pcm = piece;
                 for (size_t i = 0; i < pcm.size() / 2 && offset / 2 + i < fade; ++i) {
@@ -765,6 +795,7 @@ private:
                 publish(song, {pcm.begin(), pcm.begin() + count}, final && offset + count == stable_samples);
                 next_pending.insert(next_pending.end(), pcm.begin() + count, pcm.end());
                 offset += pcm.size();
+                if (last) core::report_progress("decode", static_cast<int64_t>(offset) / (2 * kSamples), decode_frames);
             });
             pending = std::move(next_pending);
             committed = stable_end * 1920;
@@ -788,13 +819,12 @@ private:
             if (final && codes.size() < 2)
                 throw std::runtime_error("ACE Music language model generated fewer than two music frames");
             if (song.semantic_only) return;
+            if (final) song.expected = static_cast<int64_t>(codes.size());
             const auto previous = song.rendered;
             const auto overlap = std::min(previous, max_overlap);
             const auto start = previous - overlap;
             // Grow cumulative render boundaries, then advance by the window minus its overlap.
-            const auto target = policy == runtime::StreamingAudioChunkPolicy::Grow && previous < window_frames
-                ? std::min(window_frames, previous == 0 ? 32 : previous * 2)
-                : start + window_frames;
+            const auto target = window_end(previous, window_frames, max_overlap, grow);
             if (!final && static_cast<int64_t>(codes.size()) < target)
                 return;
             auto & done = pending_renders[&song - songs.data()].done;
@@ -815,6 +845,9 @@ private:
             window.seed = song.seed;
             window.steps = song.steps;
             window.solver = song.solver;
+            window.steps_before = steps_before;
+            window.steps_total = count_steps();
+            steps_before += song.steps;
             song.rendered = end;
             if (render_worker_ && (!final || songs.size() > 1)) {
                 done = render_worker_->submit(std::packaged_task<void()>(
@@ -828,10 +861,17 @@ private:
             // final token too, so replay preserves EOS at a window boundary.
             if (songs.size() == 1) {
                 auto & song = songs.front();
-                song.codes = sample_stage(song.prefix, "music", uint64_t(song.seed) + 1, song.depth, song.maximum);
+                song.codes = sample_stage(song.prefix, "music", uint64_t(song.seed) + 1, song.depth, song.maximum,
+                                          [&](int32_t, bool) { count_token(); });
             } else {
-                decode_batch(songs, [](Song & song, int32_t id, bool) { song.codes.push_back(id); });
+                decode_batch(songs, [&](Song & song, int32_t id, bool) {
+                    song.codes.push_back(id);
+                    count_token();
+                });
             }
+            for (auto & song : songs)
+                song.expected = std::count_if(song.codes.begin(), song.codes.end(),
+                    [this](int32_t id) { return id >= music_first_ && id <= music_last_; });
             lm_->release_buffers();
             if (std::any_of(songs.begin(), songs.end(), [](const Song & song) { return !song.semantic_only; }))
                 prepare_renderer_();
@@ -844,9 +884,9 @@ private:
         } else if (songs.size() == 1) {
             auto & song = songs.front();
             sample_stage(song.prefix, "music", uint64_t(song.seed) + 1, song.depth, song.maximum,
-                         [&](int32_t id, bool final) { consume(song, id, final); });
+                         [&](int32_t id, bool final) { count_token(); consume(song, id, final); });
         } else {
-            decode_batch(songs, consume);
+            decode_batch(songs, [&](Song & song, int32_t id, bool final) { count_token(); consume(song, id, final); });
         }
         for (auto & pending : pending_renders)
             if (pending.done.valid()) pending.done.get();

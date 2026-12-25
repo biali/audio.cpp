@@ -32,6 +32,7 @@ The JSON contract is maintained alongside the handlers. Regenerate this referenc
 - [POST /v1/tasks/run](#post-v1tasksrun)
 - [POST /v1/tasks/stream](#post-v1tasksstream)
 - [POST /v1/tasks/batch](#post-v1tasksbatch)
+- [GET /v1/tasks/progress](#get-v1tasksprogress)
 - [POST /v1/tasks/unload_models](#post-v1tasksunload_models)
 - [POST /v1/tasks/unload_all_models](#post-v1tasksunload_all_models)
 - [GET /v1/recipes](#get-v1recipes)
@@ -1191,6 +1192,32 @@ Each frame is `data: <JSON>` followed by a blank line. See the operation descrip
 - [BatchDone](#schema-batchdone)
 - [StreamError](#schema-streamerror)
 
+## `GET /v1/tasks/progress`
+
+Answers at once, also while a task runs: it takes no model lock.
+
+```bash
+curl http://127.0.0.1:8080/v1/tasks/progress
+```
+
+Response while a song is made with [ACE Music](../../docs/models/ace_music.md#progress), and when nothing is reported:
+
+```json
+{"stage":"music","done":1200,"total":3775}
+{"stage":""}
+```
+
+Only models that report progress set a stage, today ACE Music. The stage stays empty while a request waits for its model, while the model loads and for all other models. It becomes empty again when the task ends, fails or is stopped because its client left. A JSON client's disconnect stops a run only with `cancel_on_disconnect` on, and never with `--parallel-jobs`; until then the run goes on and so does its progress.
+
+There is one value for the whole server, without a request ID. When several tasks run at once, on several models or on several slots with `--parallel-jobs`, it is the last one written, and the end of any task empties it until another one reports again. Use it for one task at a time.
+
+### Responses
+
+| Status | Content type | Schema | Description |
+|---|---|---|---|
+| 200 | `application/json` | [TaskProgress](#schema-taskprogress) | Successful response. |
+| default | `application/json` | [Error](#schema-error) | Error. Status depends on the handler and when the failure occurs; see the introduction. |
+
 ## `POST /v1/tasks/unload_models`
 
 Unload specific models from memory to free resources (e.g. VRAM on GPU backends). Subsequent requests to an unloaded model will trigger a transparent reload. The server waits for any in-flight inference on each target model to complete before unloading it.
@@ -2287,6 +2314,32 @@ Type: object.
 | `params` | array of object | No |  |
 | `session_params` | [params](#schema-params) | No |  |
 | `spec` | object | No |  |
+
+<a id="schema-taskprogress"></a>
+
+### TaskProgress
+
+Type: object.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `stage` | string | Yes | Name of the running stage, chosen by the model. Empty when nothing is reported; done and total are then absent. |
+| `done` | integer | No | Finished part of the stage, in units that depend on the stage. |
+| `total` | integer | No | The whole stage in the same units, or 0 when its length is unknown. |
+
+```json
+{
+  "stage": "music",
+  "done": 1200,
+  "total": 3775
+}
+```
+
+```json
+{
+  "stage": ""
+}
+```
 
 <a id="schema-health"></a>
 

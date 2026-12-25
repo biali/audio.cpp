@@ -3,6 +3,8 @@
 // acemusic/backend/pytorch/dit_noise.py and dit_sampling.py.
 #include "engine/models/ace_music/render.h"
 
+#include "engine/framework/core/run_progress.h"
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -117,6 +119,8 @@ std::vector<float> render_latents(Denoiser & denoiser, const TextConditioning & 
     std::vector<float> x0(random.size(), 0), eps = random;
     std::vector<std::vector<float>> history;
     std::vector<float> nodes;
+    const auto steps_total = std::max(request.steps_total, request.steps_before + request.steps);
+    core::report_progress("sound", request.steps_before, steps_total);
     for (int64_t step = 0; step < request.steps; ++step) {
         const auto t = static_cast<float>(1.0 - double(step) / request.steps);
         const auto next = static_cast<float>(1.0 - double(step + 1) / request.steps);
@@ -150,6 +154,7 @@ std::vector<float> render_latents(Denoiser & denoiser, const TextConditioning & 
             x0[i] = state[i] - t * velocity[i];
             eps[i] = state[i] + (1 - t) * velocity[i];
         }
+        core::report_progress("sound", request.steps_before + step + 1, steps_total);
     }
     x0.resize(static_cast<size_t>(frames * 128));
     std::copy_n(request.reference.begin(), locked, x0.begin());

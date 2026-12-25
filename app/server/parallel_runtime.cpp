@@ -20,6 +20,7 @@
 
 #include "engine/framework/core/host_memory.h"
 #include "engine/framework/core/load_progress.h"
+#include "engine/framework/core/run_progress.h"
 #include "engine/framework/debug/trace.h"
 #include "engine/framework/io/json.h"
 #include "engine/framework/model_spec/metadata.h"
@@ -940,6 +941,7 @@ ParallelServerState::TimedTaskResult ParallelServerState::run_model(
     std::optional<ModelSlots::Lock> lock;
     if (!request_lease) { lock.emplace(acquire_model_run(model, busy_timeout_ms)); }
     const size_t slot = request_lease ? request_lease->slot() : lock->slot();
+    const engine::core::RunProgressScope progress;
     ensure_model_loaded_locked(model);
     auto & session = model.leased_session(slot);
     auto * offline = model.leased_interface<engine::runtime::IOfflineVoiceTaskSession>(slot);
@@ -970,6 +972,7 @@ ParallelServerState::TimedTaskResult ParallelServerState::run_streaming_model_im
     std::optional<ModelSlots::Lock> lock;
     if (!request_lease) { lock.emplace(acquire_model_run(model, busy_timeout_ms)); }
     const size_t slot = request_lease ? request_lease->slot() : lock->slot();
+    const engine::core::RunProgressScope progress;
     ensure_model_loaded_locked(model);
     auto & session = model.leased_session(slot);
     auto * streaming = model.leased_interface<engine::runtime::IStreamingVoiceTaskSession>(slot);
@@ -1711,6 +1714,7 @@ HttpResponse ParallelServerState::handle_batch_transcriptions_multipart(
         std::optional<ModelSlots::Lock> lock;
         if (!request_lease) { lock.emplace(acquire_model_run(*model_ptr, busy_timeout_ms)); }
         const size_t slot = request_lease ? request_lease->slot() : lock->slot();
+        const engine::core::RunProgressScope progress;
         ensure_model_loaded_locked(*model_ptr);
         auto * batched = model_ptr->leased_interface<engine::runtime::IBatchedOfflineVoiceTaskSession>(slot);
         if (batched == nullptr) {
@@ -2341,6 +2345,7 @@ HttpResponse ParallelServerState::handle_generic_batch(const std::string & body_
         std::optional<ModelSlots::Lock> lock;
         if (!request_lease) { lock.emplace(acquire_model_run(*model_ptr, busy_timeout_ms)); }
         const size_t slot = request_lease ? request_lease->slot() : lock->slot();
+        const engine::core::RunProgressScope progress;
         ensure_model_loaded_locked(*model_ptr);
         auto * batched = model_ptr->leased_interface<engine::runtime::IBatchedOfflineVoiceTaskSession>(slot);
         if (batched == nullptr) {

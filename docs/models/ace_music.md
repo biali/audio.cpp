@@ -81,6 +81,29 @@ An edit keeps the song's length and returns audio only. It ignores `duration_sec
 `stop_after`, `export_semantic`, `generate_score`, `abc`, `abc_file`,
 `stream_chunk_policy` and `stream_frames_per_event`.
 
+## Progress
+
+While the server makes a song, [`GET /v1/tasks/progress`](../../app/server/api.md#get-v1tasksprogress)
+returns the stage and how far it is. `done` never goes down within a stage.
+
+| Stage | `done` and `total` |
+|---|---|
+| `plan` | Both `0`: the length of the plan is not known. Includes the ABC score and the text encoding. |
+| `music` | Music tokens, 25 per second of the requested or planned duration. The song can end earlier. |
+| `sound` | Diffusion steps over all render windows, including the decoding of every window but the last. |
+| `decode` | Music frames (25 per second) of the last window. |
+
+With `ace_music.stage_release=true` the stages come once and in this order.
+Otherwise windows are rendered while tokens are still being generated, so the
+stage of a song longer than one window goes back and forth between `music` and
+`sound`, and the `sound` total is an estimate until the last token.
+
+An edit has no `plan` stage. Its `music` total is the number of tokens in the
+section. When the model ends the song inside the section and part of it is
+written again, `done` waits at its highest value until the section has grown past
+it. A batch counts the tokens and steps of all songs that are generated together,
+and goes through the stages again for the next group.
+
 ## Offline batching
 
 **Native offline batching is experimental.**

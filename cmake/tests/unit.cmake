@@ -4,9 +4,9 @@
 # Put those tests in models.cmake under ENGINE_BUILD_MODEL_TESTS.
 # Included only when ENGINE_BUILD_TESTS is enabled.
 
-# Automatic length, song data and section joins (ACE Music)
+# Automatic length, song data, section joins and render windows (ACE Music)
 if (ace_music IN_LIST AUDIOCPP_LINKED_MODELS)
-    foreach(name IN ITEMS duration section)
+    foreach(name IN ITEMS duration section render_windows)
         add_engine_test(ace_music_${name}_test tests/ace_music/${name}_test.cpp)
         target_include_directories(ace_music_${name}_test PRIVATE
             ${CMAKE_CURRENT_SOURCE_DIR}/src/models/ace_music)
@@ -387,14 +387,15 @@ add_executable(server_client_disconnect_test tests/unittests/test_server_client_
 add_executable(server_runtime_selection_test tests/unittests/test_server_runtime_selection.cpp)
 add_executable(server_voice_preset_test tests/unittests/test_server_voice_preset.cpp)
 add_executable(server_request_errors_test tests/unittests/test_server_request_errors.cpp)
+add_executable(server_progress_test tests/unittests/test_server_progress.cpp)
 foreach(target IN ITEMS server_parallel_lifecycle_test server_multipart_detail_options_test
         server_voices_test server_runtime_selection_test server_voice_preset_test server_request_errors_test
-        server_client_disconnect_test)
+        server_client_disconnect_test server_progress_test)
     add_test(NAME ${target} COMMAND ${target})
 endforeach()
 set_tests_properties(server_parallel_lifecycle_test PROPERTIES TIMEOUT 90)
 set_tests_properties(server_multipart_detail_options_test server_voices_test server_runtime_selection_test
-    server_client_disconnect_test
+    server_client_disconnect_test server_progress_test
     PROPERTIES TIMEOUT 60)
 
 add_engine_test(server_pcm16_encode_test tests/unittests/test_server_pcm16_encode.cpp)
@@ -403,7 +404,7 @@ add_engine_test(server_cors_test tests/unittests/test_server_cors.cpp)
 foreach(target IN ITEMS server_pcm16_encode_test server_detail_stream_test server_cors_test
         server_parallel_lifecycle_test server_multipart_detail_options_test server_voices_test
         server_runtime_selection_test server_voice_preset_test server_request_errors_test
-        server_client_disconnect_test)
+        server_client_disconnect_test server_progress_test)
     target_include_directories(${target} PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/app/server
         "${AUDIOCPP_SERVER_TEST_GENERATED_DIR}"
@@ -415,10 +416,12 @@ foreach(target IN ITEMS server_pcm16_encode_test server_detail_stream_test serve
 endforeach()
 foreach(target IN ITEMS server_pcm16_encode_test server_detail_stream_test server_cors_test
         server_runtime_selection_test server_voice_preset_test server_request_errors_test
-        server_multipart_detail_options_test server_voices_test server_client_disconnect_test)
+        server_multipart_detail_options_test server_voices_test server_client_disconnect_test
+        server_progress_test)
     target_link_libraries(${target} PRIVATE server_test_serial)
 endforeach()
-foreach(target IN ITEMS server_parallel_lifecycle_test server_multipart_detail_options_test server_voices_test)
+foreach(target IN ITEMS server_parallel_lifecycle_test server_multipart_detail_options_test server_voices_test
+        server_progress_test)
     target_link_libraries(${target} PRIVATE server_test_parallel)
 endforeach()
 

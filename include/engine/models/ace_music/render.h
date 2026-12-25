@@ -15,6 +15,9 @@ struct RenderRequest {
     int64_t tail_redo = 0;
     bool full_context = false;
     std::string solver = "ab3";
+    // Where this window's steps lie in the progress of the whole request. By default they are all of it.
+    int64_t steps_before = 0;
+    int64_t steps_total = 0;
 };
 
 std::vector<float> render_latents(Denoiser & denoiser, const TextConditioning & text,

@@ -1320,6 +1320,28 @@
         ]
       }
     },
+    "/v1/tasks/progress": {
+      "get": {
+        "operationId": "get_v1_tasks_progress",
+        "summary": "Read how far the running task is",
+        "description": "Answers at once, also while a task runs: it takes no model lock.\n\n```bash\ncurl http://127.0.0.1:8080/v1/tasks/progress\n```\n\nResponse while a song is made with [ACE Music](../../docs/models/ace_music.md#progress), and when nothing is reported:\n\n```json\n{\"stage\":\"music\",\"done\":1200,\"total\":3775}\n{\"stage\":\"\"}\n```\n\nOnly models that report progress set a stage, today ACE Music. The stage stays empty while a request waits for its model, while the model loads and for all other models. It becomes empty again when the task ends, fails or is stopped because its client left. A JSON client's disconnect stops a run only with `cancel_on_disconnect` on, and never with `--parallel-jobs`; until then the run goes on and so does its progress.\n\nThere is one value for the whole server, without a request ID. When several tasks run at once, on several models or on several slots with `--parallel-jobs`, it is the last one written, and the end of any task empties it until another one reports again. Use it for one task at a time.",
+        "responses": {
+          "200": {
+            "description": "Successful response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskProgress"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
     "/v1/tasks/unload_models": {
       "post": {
         "operationId": "post_v1_tasks_unload_models",
@@ -3665,6 +3687,36 @@
           "loaded",
           "configured",
           "path"
+        ]
+      },
+      "TaskProgress": {
+        "type": "object",
+        "properties": {
+          "stage": {
+            "type": "string",
+            "description": "Name of the running stage, chosen by the model. Empty when nothing is reported; done and total are then absent."
+          },
+          "done": {
+            "type": "integer",
+            "description": "Finished part of the stage, in units that depend on the stage."
+          },
+          "total": {
+            "type": "integer",
+            "description": "The whole stage in the same units, or 0 when its length is unknown."
+          }
+        },
+        "required": [
+          "stage"
+        ],
+        "examples": [
+          {
+            "stage": "music",
+            "done": 1200,
+            "total": 3775
+          },
+          {
+            "stage": ""
+          }
         ]
       },
       "Health": {

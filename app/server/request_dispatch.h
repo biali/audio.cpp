@@ -154,6 +154,9 @@ struct RequestDispatcher {
       } else if (request.method == "POST" &&
                  request.path == "/v1/tasks/stream") {
         response = state.handle_generic_stream(request.body);
+      } else if (request.method == "GET" &&
+                 request.path == "/v1/tasks/progress") {
+        response = progress_response();
       } else if (request.method == "POST" &&
                  request.path == "/v1/tasks/unload_models") {
         response = state.handle_unload_models(request.body);

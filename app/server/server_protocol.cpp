@@ -5,6 +5,7 @@
 #include "../cli/request.h"
 #include "../common/base64.h"
 
+#include "engine/framework/core/run_progress.h"
 #include "engine/framework/debug/trace.h"
 #include "engine/framework/model_spec/metadata.h"
 #include "engine/framework/model_spec/options.h"
@@ -603,6 +604,17 @@ HttpResponse openapi_response() {
   response.content_type = "application/json";
   response.body.assign(reinterpret_cast<const char *>(kAudioCppOpenApiJson), sizeof(kAudioCppOpenApiJson));
   return response;
+}
+
+// Takes no model lock, so it answers while a task runs.
+HttpResponse progress_response() {
+  const auto progress = engine::core::current_progress();
+  if (progress.stage.empty()) {
+    return json_response("{\"stage\":\"\"}");
+  }
+  return json_response("{\"stage\":" + json_quote(progress.stage) +
+                       ",\"done\":" + std::to_string(progress.done) +
+                       ",\"total\":" + std::to_string(progress.total) + "}");
 }
 
 HttpResponse ui_service_worker_retirement_response() {

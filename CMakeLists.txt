@@ -574,6 +574,7 @@ add_library(engine_core OBJECT
     src/framework/runtime/moe_options.cpp
     src/framework/core/host_memory.cpp
     src/framework/core/load_progress.cpp
+    src/framework/core/run_progress.cpp
     src/framework/runtime/model.cpp
     src/framework/model_spec/metadata.cpp
     src/framework/runtime/session.cpp
@@ -2809,6 +2810,7 @@ audiocpp_add_model(ace_music
         src/models/ace_music/language_model.cpp
         src/models/ace_music/lyric_language.cpp
         src/models/ace_music/render.cpp
+        src/models/ace_music/render_windows.cpp
         src/models/ace_music/section.cpp
         src/models/ace_music/session.cpp
         src/models/ace_music/song_file.cpp
