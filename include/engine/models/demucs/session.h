@@ -6,12 +6,20 @@
 #include "engine/models/demucs/pipeline.h"
 
 #include <memory>
+#include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace engine::models::demucs {
 
 std::shared_ptr<runtime::IVoiceModelLoader> make_htdemucs_loader();
 std::shared_ptr<runtime::IVoiceModelLoader> make_htdemucs_6stems_loader();
+
+// The sources to return, as indices into the model's own list: every one, or only the one the request option stem
+// names. A stem the model does not have is an InvalidRequestError.
+std::vector<int> requested_sources(
+    const std::vector<std::string> & sources,
+    const std::unordered_map<std::string, std::string> & options);
 
 class HTDemucsSession final
     : public runtime::RuntimeSessionBase

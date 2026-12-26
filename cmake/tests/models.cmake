@@ -309,6 +309,11 @@ endif()
 # decoder_packed_projection
 add_engine_test(decoder_packed_projection_test tests/unittests/test_decoder_packed_projections.cpp)
 
+# demucs
+if (demucs IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test(demucs_stem_option_test tests/unittests/test_demucs_stem_option.cpp)
+endif()
+
 # dettato
 if (dettato IN_LIST AUDIOCPP_LINKED_MODELS)
     add_engine_test(dettato_gru_test tests/dettato/gru_test.cpp --log)

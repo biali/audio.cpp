@@ -4,6 +4,7 @@
 #include "engine/framework/audio/conversion.h"
 #include "engine/framework/core/backend.h"
 #include "engine/framework/debug/profiler.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/spec_backed_model.h"
 
 #include <algorithm>
@@ -86,6 +87,25 @@ std::pair<float, float> normalize_separator_audio(runtime::AudioBuffer & audio) 
 }
 
 }  // namespace
+
+std::vector<int> requested_sources(
+    const std::vector<std::string> & sources,
+    const std::unordered_map<std::string, std::string> & options) {
+    const auto stem = options.find("stem");
+    std::vector<int> out;
+    std::string known;
+    for (size_t i = 0; i < sources.size(); ++i) {
+        if (stem == options.end() || stem->second == sources[i]) {
+            out.push_back(static_cast<int>(i));
+        }
+        known += (known.empty() ? "" : ", ") + sources[i];
+    }
+    if (out.empty()) {
+        throw runtime::InvalidRequestError(
+            "HTDemucs has no stem " + (stem == options.end() ? std::string() : stem->second) + "; it has: " + known);
+    }
+    return out;
+}
 
 HTDemucsSession::HTDemucsSession(
     runtime::TaskSpec task,
@@ -175,6 +195,7 @@ runtime::TaskResult HTDemucsSession::run(const runtime::TaskRequest & request) {
     }
 
     const auto & config = pipeline_->config();
+    const auto wanted_sources = requested_sources(config.sources, request.options);
     const auto & request_audio = *request.audio_input;
     const bool original_mono = config.audio_channels == 2 && request_audio.channels == 1;
     if (request_audio.sample_rate != config.sample_rate ||
@@ -249,7 +270,7 @@ runtime::TaskResult HTDemucsSession::run(const runtime::TaskRequest & request) {
     }
 
     runtime::TaskResult result;
-    for (int source = 0; source < num_sources; ++source) {
+    for (const int source : wanted_sources) {
         runtime::NamedAudioBuffer named;
         named.id = config.sources[static_cast<size_t>(source)];
         named.audio.sample_rate = audio.sample_rate;

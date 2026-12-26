@@ -20,7 +20,14 @@
     ]
   },
   "options": {
-    "request": [],
+    "request": [
+      {
+        "name": "stem",
+        "type": "string",
+        "description": "Return only this stem, for example vocals. Without it every stem is returned.",
+        "required": false
+      }
+    ],
     "session": [
       {
         "name": "weight_type",
