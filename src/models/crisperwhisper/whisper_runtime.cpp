@@ -279,6 +279,14 @@ struct CrisperWhisperEncoderDecoderRuntime::Graphs {
         }
         decoder.allocate();
     }
+
+    void clear_decoder_cache(int64_t max_positions) {
+        for (size_t i = 0; i < keys.size(); ++i) {
+            ggml_backend_tensor_memset(keys[i].tensor, 0, 0, ggml_nbytes(keys[i].tensor));
+            ggml_backend_tensor_memset(values[i].tensor, 0, 0, ggml_nbytes(values[i].tensor));
+        }
+        cursor.reset_to_empty(max_positions);
+    }
 };
 
 CrisperWhisperEncoderDecoderRuntime::CrisperWhisperEncoderDecoderRuntime(
@@ -289,26 +297,52 @@ CrisperWhisperEncoderDecoderRuntime::CrisperWhisperEncoderDecoderRuntime(
 
 CrisperWhisperEncoderDecoderRuntime::~CrisperWhisperEncoderDecoderRuntime() = default;
 
-CrisperWhisperDecodeResult CrisperWhisperEncoderDecoderRuntime::transcribe(
-    const std::vector<float> & samples, const std::vector<int32_t> & prompt, int64_t max_tokens,
-    const std::string & language, double recovery_tail_sec, const std::vector<int32_t> & sibling_prompt) {
+audio::WhisperLogMelFeatures CrisperWhisperEncoderDecoderRuntime::encode(const std::vector<float> & samples) {
     const auto max_samples = static_cast<size_t>(assets_.encoder.n_audio_ctx * 320);
     if (samples.empty() || samples.size() > max_samples) {
         throw std::runtime_error("CrisperWhisper encoder input must be non-empty and at most 30 seconds");
     }
-    if (prompt.empty() || prompt.size() >= static_cast<size_t>(assets_.max_positions) || max_tokens < 1) {
-        throw std::runtime_error("CrisperWhisper invalid decoder prompt or token limit");
-    }
     if (!graphs_) {
         graphs_ = std::make_unique<Graphs>(assets_, weights_, execution_, encoder_attention_);
     }
-    auto & g = *graphs_;
     std::vector<float> padded = samples;
     padded.resize(max_samples, 0.0f);
+    auto features = frontend_.compute(padded, execution_.config().threads);
+    core::write_tensor_f32(graphs_->features, features.values);
+    graphs_->encoder.compute();
+    return features;
+}
+
+std::string CrisperWhisperEncoderDecoderRuntime::detect_language(const std::vector<float> & samples) {
+    const auto start = assets_.tokenizer->find_token_id("<|startoftranscript|>");
+    if (!start) {
+        throw std::runtime_error("CrisperWhisper tokenizer does not contain <|startoftranscript|>");
+    }
+    (void) encode(samples);
+    auto & g = *graphs_;
+    g.clear_decoder_cache(assets_.max_positions);
+    std::vector<float> mask(static_cast<size_t>(assets_.max_positions), -std::numeric_limits<float>::infinity());
+    const auto cursor = g.cursor.next_step();
+    mask[static_cast<size_t>(cursor.position)] = 0.0f;
+    core::write_tensor_i32(g.token, {*start});
+    core::write_tensor_i32(g.position, {static_cast<int32_t>(cursor.position)});
+    core::write_tensor_i32(g.slot, {static_cast<int32_t>(cursor.cache_slot)});
+    core::write_tensor_f16(g.causal_mask, mask);
+    g.decoder.compute();
+    std::vector<float> logits;
+    core::read_tensor_f32_into(g.logits.tensor, logits);
+    return assets_.best_language(logits);
+}
+
+CrisperWhisperDecodeResult CrisperWhisperEncoderDecoderRuntime::transcribe(
+    const std::vector<float> & samples, const std::vector<int32_t> & prompt, int64_t max_tokens,
+    const std::string & language, double recovery_tail_sec, const std::vector<int32_t> & sibling_prompt) {
+    if (prompt.empty() || prompt.size() >= static_cast<size_t>(assets_.max_positions) || max_tokens < 1) {
+        throw std::runtime_error("CrisperWhisper invalid decoder prompt or token limit");
+    }
     CrisperWhisperDecodeResult result;
-    result.features = frontend_.compute(padded, execution_.config().threads);
-    core::write_tensor_f32(g.features, result.features.values);
-    g.encoder.compute();
+    result.features = encode(samples);
+    auto & g = *graphs_;
     std::vector<float> logits, attention;
     const auto * active_prompt = &prompt;
     const auto decode_from = [&](size_t keep, std::optional<int32_t> ban_first, size_t min_new_tokens = 0,
@@ -325,11 +359,7 @@ CrisperWhisperDecodeResult CrisperWhisperEncoderDecoderRuntime::transcribe(
         result.attention.resize(keep * assets_.encoder.n_audio_ctx);
         result.reached_eos = false;
         result.stop_probability = -1.0;
-        for (size_t i = 0; i < g.keys.size(); ++i) {
-            ggml_backend_tensor_memset(g.keys[i].tensor, 0, 0, ggml_nbytes(g.keys[i].tensor));
-            ggml_backend_tensor_memset(g.values[i].tensor, 0, 0, ggml_nbytes(g.values[i].tensor));
-        }
-        g.cursor.reset_to_empty(assets_.max_positions);
+        g.clear_decoder_cache(assets_.max_positions);
         std::vector<float> mask(static_cast<size_t>(assets_.max_positions), -std::numeric_limits<float>::infinity());
         int32_t next = 0;
         for (int64_t step = 0; step < steps; ++step) {

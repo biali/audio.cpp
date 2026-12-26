@@ -184,6 +184,10 @@ private:
         if (chunk_mode == audio::AudioChunkMode::None && audio_.size() > 480000) {
             throw std::runtime_error("CrisperWhisper audio exceeds 30 seconds; use audio_chunk_mode=auto");
         }
+        if (language_ == "auto") {
+            language_ = runtime_->detect_language({audio_.begin(),
+                audio_.begin() + std::min<int64_t>(480000, static_cast<int64_t>(audio_.size()))});
+        }
         hop_ = static_cast<int64_t>((duration - overlap) * 16000);
         window_ = static_cast<int64_t>(duration * 16000);
         // auto: each window starts where the previous one's last kept word ends (openai/whisper seek with word

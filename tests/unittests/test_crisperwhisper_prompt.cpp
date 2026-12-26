@@ -164,6 +164,28 @@ void test_crisperwhisper(const std::filesystem::path & spec) {
     require_tail(*assets, verbatimize, "en", "crisper verbatimize");
 }
 
+// language=auto: one decoder step after <|startoftranscript|> scores every token; only the languages count.
+void test_language_detection(const std::filesystem::path & spec) {
+    for (const bool crisper : {false, true}) {
+        const auto dir = make_checkpoint("language", crisper, "[]");
+        engine::model_spec::ScopedSpecOverride scoped(spec, dir);
+        const auto assets = load_assets(dir);
+        std::vector<float> scores(static_cast<size_t>(assets->vocabulary_size), 9.0f);
+        scores[static_cast<size_t>(id_of(*assets, "<|en|>"))] = -3.0f;
+        scores[static_cast<size_t>(id_of(*assets, "<|ru|>"))] = -1.0f;
+        scores[static_cast<size_t>(id_of(*assets, "<|de|>"))] = -2.0f;
+        require(assets->best_language(scores) == "ru", "the best language: " + assets->best_language(scores));
+
+        bool refused = false;
+        try {
+            (void) assets->best_language({1.0f, 2.0f});
+        } catch (const std::runtime_error &) {
+            refused = true;
+        }
+        require(refused, "a score row of another size is refused");
+    }
+}
+
 }  // namespace
 
 int main(int argc, char ** argv) {
@@ -174,6 +196,7 @@ int main(int argc, char ** argv) {
     try {
         test_plain_whisper(argv[1]);
         test_crisperwhisper(argv[1]);
+        test_language_detection(argv[1]);
     } catch (const std::exception & error) {
         std::cerr << "crisperwhisper_prompt_test: " << error.what() << "\n";
         return 1;

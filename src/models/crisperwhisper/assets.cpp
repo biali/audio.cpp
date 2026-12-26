@@ -1,6 +1,7 @@
 #include "engine/models/crisperwhisper/model.h"
 #include "engine/framework/model_spec/package.h"
 
+#include <algorithm>
 #include <stdexcept>
 
 namespace engine::models::crisperwhisper {
@@ -73,6 +74,20 @@ std::string CrisperWhisperAssets::decode_text(const std::vector<int32_t> & token
         }
     }
     return tokenizer->decode(visible, false);
+}
+
+std::string CrisperWhisperAssets::best_language(const std::vector<float> & logits) const {
+    const auto start = tokenizer->find_token_id("<|startoftranscript|>");
+    const auto end = tokenizer->find_token_id("<|translate|>");
+    if (!start || !end || *end - *start < 2) {
+        throw std::runtime_error("CrisperWhisper tokenizer has no language tokens to detect a language with");
+    }
+    if (logits.size() != static_cast<size_t>(vocabulary_size) || *end > vocabulary_size) {
+        throw std::runtime_error("CrisperWhisper language detection needs one score per vocabulary entry");
+    }
+    const auto best = std::max_element(logits.begin() + *start + 1, logits.begin() + *end);
+    const auto piece = tokenizer->decode({static_cast<int32_t>(best - logits.begin())}, false);
+    return piece.substr(2, piece.size() - 4);
 }
 
 std::vector<int32_t> CrisperWhisperAssets::prompt(

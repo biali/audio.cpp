@@ -15,7 +15,7 @@ license. See the checkpoint's license before using or redistributing them.
 | Modes | ASR: `offline`, `streaming`; alignment: `offline` |
 | Output | Transcript and optional word timestamps |
 | Long-form audio | Continuation windows up to 30 seconds; each starts where the previous one's last kept word ends |
-| Languages | Explicit Whisper language codes; English by default |
+| Languages | Whisper language codes, or `auto` to detect it; English by default |
 
 The BF16, Q8_0 and Q4_K GGUF packages contain the tokenizer and configuration. Use
 `crisperwhisper-2-large-q8_0.gguf` or `crisperwhisper-2-large-q4_k.gguf` for smaller packages; no external tokenizer
@@ -61,7 +61,9 @@ audiocpp_cli --task asr --family crisperwhisper \
 
 Use `transcription_mode=intended` for cleaned transcription, including normalized
 numbers. The default `verbatim` mode preserves disfluencies and vocal events.
-Language is supplied explicitly; it is not automatically detected.
+The language is English unless you give one. With `language=auto` the language is
+taken from the first 30 seconds, as openai/whisper does, used for the whole
+recording and returned with the transcript.
 
 To restore disfluencies in a known clean transcript, use
 `--request-option transcription_mode=verbatimize --text "Your clean transcript"`.

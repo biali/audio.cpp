@@ -166,7 +166,7 @@
         "name": "language",
         "required": false,
         "type": "string",
-        "description": "Audio language code.",
+        "description": "Audio language code, or auto: the language heard in the first 30 seconds is used for the whole recording and returned with the transcript.",
         "default": "en"
       },
       {

@@ -33,6 +33,9 @@ struct CrisperWhisperAssets {
     std::vector<int32_t> prompt(const std::string & language, const std::string & mode,
                                 const std::string & context = {}, const std::string & transcript = {}) const;
     std::string decode_text(const std::vector<int32_t> & tokens) const;
+    // The language with the best score in one row of decoder logits (one score per vocabulary entry). Every other
+    // token is ignored. The languages are the tokens between <|startoftranscript|> and <|translate|>.
+    std::string best_language(const std::vector<float> & logits) const;
 };
 
 struct CrisperWhisperWeights {
@@ -109,8 +112,12 @@ public:
         const std::vector<int32_t> & prompt, int64_t max_tokens,
         const std::string & language, double recovery_tail_sec = 0.0,
         const std::vector<int32_t> & sibling_prompt = {});
+    // The language Whisper hears in one window: one decoder step after <|startoftranscript|>.
+    std::string detect_language(const std::vector<float> & samples);
 
 private:
+    // Runs the encoder on one window, padded to 30 seconds, and returns the window's features.
+    audio::WhisperLogMelFeatures encode(const std::vector<float> & samples);
     struct Graphs;
     const CrisperWhisperAssets & assets_;
     const CrisperWhisperWeights & weights_;
